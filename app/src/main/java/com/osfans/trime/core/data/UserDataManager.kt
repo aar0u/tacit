@@ -47,6 +47,8 @@ object UserDataManager {
           - schema: rime_ice
     """
 
+    private const val DISABLE_SWITCHER_HOTKEYS = "\n  \"switcher/hotkeys\": []\n"
+
     private val lock = Mutex()
 
     private val json by lazy { Json }
@@ -125,14 +127,14 @@ object UserDataManager {
         DataStorageMode.EXTERNAL_SYNC -> externalRimeTreeUri.isNotEmpty()
     }
 
-    /**
-     * Bootstraps a usable schema list into the user data dir on first run, so a
-     * freshly installed app has something to deploy.
-     */
     fun ensureDefaultCustomConfig() {
         val custom = File(userDataDir, DEFAULT_CUSTOM_FILE_NAME)
-        if (!custom.exists() && custom.createNewFile()) {
-            custom.writeText(SCHEMA_LIST_CUSTOM_PATCH.trimIndent())
+        val schemaListPatch = SCHEMA_LIST_CUSTOM_PATCH.trimIndent()
+        if (custom.createNewFile()) {
+            custom.writeText(schemaListPatch + DISABLE_SWITCHER_HOTKEYS)
+        } else if (custom.isFile && custom.readText().trimEnd() == schemaListPatch) {
+            // Migrate Tacit's original default without rewriting user customizations.
+            custom.appendText(DISABLE_SWITCHER_HOTKEYS)
         }
     }
 

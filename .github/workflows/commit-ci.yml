@@ -2,28 +2,46 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-name: Build debug APK
+name: Build release APK
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
 env:
-  CI_NAME: Build debug APK
+  CI_NAME: Build release APK
   BUILD_ABI: arm64-v8a
+  BUILD_TOOLS_VERSION: '37.0.0'
 
 permissions:
   contents: write
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
+    concurrency:
+      group: tacit-ci-release
+      cancel-in-progress: false
     steps:
       - name: Fetch source code
         uses: actions/checkout@v7
         with:
           submodules: recursive
           fetch-depth: 0
+
+      - name: Allocate release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.tag_name == "rolling") | {name, body}' \
+            | python3 script/release-version.py >> "$GITHUB_OUTPUT"
 
       - name: Setup Java
         uses: actions/setup-java@v6
@@ -35,7 +53,7 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: 'platform-tools cmake;4.1.2'
+          packages: platform-tools cmake;4.1.2 build-tools;${{ env.BUILD_TOOLS_VERSION }}
 
       - name: Calculate JNI cache hash
         id: cache-hash
@@ -46,7 +64,7 @@ jobs:
         id: jni-cache
         with:
           path: "app/prebuilt"
-          key: ${{ runner.os }}-tacit-jni-debug-${{ steps.cache-hash.outputs.native-cache-hash }}
+          key: ${{ runner.os }}-tacit-jni-release-${{ steps.cache-hash.outputs.native-cache-hash }}
 
       - name: Fetch speech models
         run: |
@@ -54,29 +72,82 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet onnxruntime
           "$RUNNER_TEMP/venv/bin/python" script/fetch_voice_models.py
 
-      - name: Build debug APK
-        run: make debug
+      - name: Build release APK
+        env:
+          RELEASE_VERSION_NAME: ${{ steps.version.outputs.name }}
+          RELEASE_VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: make release
+
+      - name: Sign and verify release APK
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/*arm64-v8a*-unsigned.apk)
+          if [[ ${#apks[@]} -ne 1 ]]; then
+            echo 'Expected exactly one unsigned arm64-v8a release APK' >&2
+            exit 1
+          fi
+          signing_key=$SIGNING_KEY
+          unset SIGNING_KEY
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/tacit-key.XXXXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          if ! jq -er '.keystore | strings | select(length > 0)' <<< "$signing_key" 2>/dev/null \
+              | base64 --decode > "$keystore" 2>/dev/null || [[ ! -s $keystore ]]; then
+            echo 'SIGNING_KEY must contain a Base64 keystore' >&2
+            exit 1
+          fi
+          if ! password=$(jq -er '.password | strings | select(length > 0 and (explode | all(. >= 32)))' \
+              <<< "$signing_key" 2>/dev/null); then
+            echo 'SIGNING_KEY must contain a nonempty password without control characters' >&2
+            exit 1
+          fi
+          unset signing_key
+          apksigner="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner"
+          apk="$RUNNER_TEMP/tacit-arm64-v8a.apk"
+          if ! TACIT_KEY_PASS=$password "$apksigner" sign --ks "$keystore" --ks-type PKCS12 \
+              --ks-pass env:TACIT_KEY_PASS --out "$apk" "${apks[0]}" >/dev/null 2>&1; then
+            echo 'APK signing failed; check SIGNING_KEY' >&2
+            exit 1
+          fi
+          unset password
+          "$apksigner" verify "$apk"
 
       - name: Add JNI cache
         if: ${{ !steps.jni-cache.outputs.cache-hit }}
-        run: cp -R app/build/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib app/prebuilt
+        run: cp -R app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib app/prebuilt
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
         with:
-          name: tacit-debug-arm64-v8a
-          path: app/build/outputs/apk/debug/*arm64-v8a*.apk
+          name: tacit-release-arm64-v8a
+          path: ${{ runner.temp }}/tacit-arm64-v8a.apk
+          if-no-files-found: error
           retention-days: 30
 
-      - name: Replace ci-latest release
-        continue-on-error: true
-        run: gh release delete --yes --cleanup-tag ci-latest
+      - name: Publish rolling release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Publish ci-latest release
-        uses: softprops/action-gh-release@v3
-        with:
-          name: "CI debug build"
-          tag_name: ci-latest
-          files: app/build/outputs/apk/debug/*arm64-v8a*.apk
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_STATE: ${{ steps.version.outputs.state }}
+          VERSION: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq '.object.sha')
+          if [[ $head != "$GITHUB_SHA" ]]; then
+            echo 'A newer commit is on main; skipping publication.'
+            exit 0
+          fi
+          apk="$RUNNER_TEMP/tacit-arm64-v8a.apk"
+          title="Tacit v$VERSION"
+          notes=$(printf 'APK versionCode: %s\n\nSource: %s/%s/commit/%s\n' \
+            "$VERSION_CODE" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA")
+          if [[ $RELEASE_STATE == versioned ]]; then
+            gh release upload rolling "$apk" --clobber --repo "$GITHUB_REPOSITORY"
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/rolling" \
+              -f sha="$GITHUB_SHA" -F force=true --silent
+            gh release edit rolling --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes" --latest
+          else
+            gh release create rolling "$apk" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --title "$title" --notes "$notes" --latest
+          fi

@@ -25,8 +25,12 @@ android {
         applicationId = "com.aar0u.tacit"
         minSdk = 21
         targetSdk = 37
-        versionCode = 20261101
-        versionName = "3.3.13"
+        versionCode = providers.environmentVariable("RELEASE_VERSION_CODE")
+            .orElse(providers.gradleProperty("appVersionCode"))
+            .get().toInt()
+        versionName = providers.environmentVariable("RELEASE_VERSION_NAME")
+            .orElse(providers.gradleProperty("appVersionName"))
+            .get()
 
         multiDexEnabled = true
         buildConfigField("String", "BUILDER", "\"${project.builder}\"")

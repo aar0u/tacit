@@ -12,48 +12,48 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-## 目标
+## 功能
 
-- 只做拼音，不含五笔等形码方案。
-- 不联网。应用不声明 `INTERNET` 权限，由 Android 系统阻止它（包括原生库）的一切网络访问。
-- 无统计上报，无云功能，不备份应用数据（`allowBackup=false`）。
-- 准确的离线语音输入。
+- **只做拼音：** 使用[雾凇拼音](https://github.com/iDvel/rime-ice)词库，不含五笔等形码方案。
+- **不联网：** 应用不声明 `INTERNET` 权限，由 Android 系统阻止它（包括原生库）的一切网络访问。
+- **注重隐私：** 无统计上报，无云功能，不备份应用数据（`allowBackup=false`）。唯一的敏感权限是语音输入用的 `RECORD_AUDIO`。
+- **离线语音输入：** 内置在键盘里，使用 sherpa-onnx、X-ASR 和 Silero VAD。
+- **六套配色：** 薰衣草紫、柔和蓝、纯黑、薄荷绿、樱花粉、奶油米，每套带深色版（快捷菜单：配色、深色模式）。
+- **编辑工具：** 光标与选择键盘、剪贴板、单手模式（符号键盘上长按逗号或问号键）。
 
-## 进度
+首次安装后，Rime 需要几分钟部署词库，期间工具栏会显示提示。
 
-| 项目 | 状态 |
-|---|---|
-| 改名（`com.aar0u.tacit`，应用名 Tacit） | 已完成 |
-| 构建出的 APK 没有 `INTERNET` 权限；唯一的敏感权限是语音输入用的 `RECORD_AUDIO` | 已在真机验证 |
-| CI 构建调试版 APK | 已完成 |
-| 只有一个主题 Tacit（圆角按键、功能键着色、简体标签），配 CyIME 的六套配色：薰衣草紫、柔和蓝、纯黑、薄荷绿、樱花粉、奶油米，每套带深色版（快捷菜单：配色、深色模式） | 已完成 |
-| 接入 [雾凇拼音](https://github.com/iDvel/rime-ice) 词库（暂无语法模型） | 已完成 |
-| 键盘内的离线语音输入（sherpa-onnx、X-ASR、Silero VAD） | 已完成 |
-| 默认开启按键震动 | 已完成 |
-| 光标与选择键盘、剪贴板、单手模式（符号键盘上长按逗号或问号键） | 已完成 |
-| Rime 部署词库期间在工具栏显示提示（首次安装后需几分钟） | 已完成 |
+## 切换方案
+
+长按键盘底部的「中 / EN」，或点工具栏左侧的九宫格 →「方案」。Tacit 默认禁用 Rime 原版方案选单的快捷键，以免选单拦住正常输入。如果你已有自定义的 `default.custom.yaml`，可在原有的 `patch:` 下添加 `"switcher/hotkeys": []`，然后重新部署。
 
 ## 语音输入
 
-语音在键盘进程内运行，引擎常驻，所以立刻就能录音。两种用法：按住空格键说话，松手后停顿一下就会出字；或者点底行的麦克风键（录音时亮起）开始，再点一次停止。进程新建后第一次启动需要加载模型，需几秒。第一次按键时键盘会请求麦克风权限。键盘仍然没有 `INTERNET` 权限，音频无法离开手机。系统回收内存时会释放引擎（加载时约占半个 GB）。
+两种用法：
 
-语音先由 VAD 切成句子，每句一次识别。在 753 句普通话口语的桌面对比中，X-ASR 在三段演讲上的字错率是 5.8%、3.9%、8.9%，流式 Zipformer 是 6.9%、4.9%、11.1%。在测试手机上整个流程的速度是实时的 0.19 倍，预优化编码器后加载模型约 11 秒。代价是停顿之后才出字，不是边说边出。
+- 按住空格键说话，松手后停顿一下就会出字。
+- 点底行的麦克风键（录音时亮起）开始，再点一次停止。
 
-模型约 175 MB，不放进 git。`script/fetch_voice_models.py` 负责下载、校验 SHA-256 并预优化编码器，CI 构建前会运行它。
+第一次使用时，键盘会请求麦克风权限。文字在停顿之后出现，不是边说边出。
+
+首次使用需要加载模型，可能要等几秒到十几秒。之后模型留在内存里（约半个 GB），可以立刻录音，直到系统回收内存。
 
 ## 下载
 
-调试版由 CI 发布在 [`ci-latest` 预发布](../../releases/tag/ci-latest)，只有 arm64-v8a。调试签名每次 CI 都不同，所以不能覆盖安装，请先卸载旧版。
+CI 在 [`rolling`](../../releases/tag/rolling) 发布已签名的 arm64-v8a 发布版 APK，自动递增补丁版本号和 Android `versionCode`。后续使用同一密钥签名的版本可覆盖安装。如果旧调试版使用不同签名，请先备份 Rime 数据，再卸载旧版。
 
 ## 构建
 
-需要 JDK 25、带 CMake 4.1.2 和对应 NDK 的 Android SDK、Python 3。
+需要 JDK 25、带 CMake 4.1.2 和对应 NDK 的 Android SDK、Python 3 和 `onnxruntime` 包。
 
 ```sh
 git clone --recursive https://github.com/aar0u/tacit.git
 cd tacit
+python3 script/fetch_voice_models.py
 make debug
 ```
+
+语音模型约 175 MB，不放进 git。脚本负责下载、校验 SHA-256 并预优化编码器。
 
 正式版签名读取 `keystore.properties`（`storePassword`、`keyPassword`、`keyAlias`、`storeFile`），执行 `make release`。
 
